@@ -1,0 +1,193 @@
+# Alerting Rules Configuration
+# Defines thresholds, routing, and escalation for CDC pipeline monitoring
+
+version: "1.0.0"
+last_updated: "2026-02-06"
+
+# SLA Definitions
+sla:
+  end_to_end_latency:
+    target: 900           # 15 minutes (seconds)
+    warning: 900          # 15 minutes
+    critical: 1800        # 30 minutes
+    measurement: "p95"    # 95th percentile
+    
+  pipeline_success_rate:
+    target: 99.5          # percent
+    warning: 99.0
+    critical: 95.0
+    window: "24h"
+    
+  data_quality_score:
+    target: 98.0          # percent
+    warning: 98.0
+    critical: 95.0
+    layer: "silver"       # measured at Silver gate
+    
+  store_availability:
+    target: 98            # out of 100 stores
+    warning: 98
+    critical: 95
+
+# Alert Routing
+routing:
+  critical:
+    channels:
+      - type: pagerduty
+        routing_key: "${PAGERDUTY_ROUTING_KEY}"
+        escalation_policy: "wms-cdc-critical"
+      - type: teams
+        webhook: "${TEAMS_CRITICAL_WEBHOOK}"
+        channel: "wms-cdc-critical-alerts"
+    response_time: "15 minutes"
+    
+  warning:
+    channels:
+      - type: teams
+        webhook: "${TEAMS_WARNING_WEBHOOK}"
+        channel: "wms-cdc-alerts"
+    response_time: "30 minutes"
+    
+  informational:
+    channels:
+      - type: log_analytics
+        workspace_id: "${LOG_ANALYTICS_WORKSPACE_ID}"
+    response_time: "next business day"
+
+# Alert Definitions
+alerts:
+  # CDC Pipeline Health
+  - name: "cdc_pipeline_consecutive_failures"
+    description: "ADF CDC pipeline has failed 3+ consecutive runs"
+    severity: critical
+    condition:
+      metric: "pipeline_failed_runs"
+      operator: ">="
+      threshold: 3
+      window: "30m"
+    routing: critical
+    runbook: "docs/07-operational-excellence.md#runbook-1-cdc-pipeline-failure"
+
+  - name: "cdc_lag_breach"
+    description: "End-to-end CDC lag exceeds 30 minutes for any store"
+    severity: critical
+    condition:
+      metric: "e2e_lag_seconds"
+      operator: ">"
+      threshold: 1800
+      aggregation: "max"
+      window: "5m"
+    routing: critical
+    runbook: "docs/07-operational-excellence.md#runbook-2-fabric-cu-exhaustion"
+
+  - name: "cdc_lag_warning"
+    description: "End-to-end CDC lag approaching SLA for any store"
+    severity: warning
+    condition:
+      metric: "e2e_lag_seconds"
+      operator: ">"
+      threshold: 900
+      aggregation: "max"
+      window: "10m"
+    routing: warning
+
+  # Fabric Capacity
+  - name: "fabric_cu_throttling"
+    description: "Fabric CU throttling detected for >10 minutes"
+    severity: critical
+    condition:
+      metric: "throttling_percentage"
+      operator: ">"
+      threshold: 0
+      sustained_minutes: 10
+    routing: critical
+    runbook: "docs/07-operational-excellence.md#runbook-2-fabric-cu-exhaustion"
+
+  - name: "fabric_cu_high_utilization"
+    description: "Fabric CU average utilization exceeding 50%"
+    severity: warning
+    condition:
+      metric: "cu_utilization_avg"
+      operator: ">"
+      threshold: 50
+      window: "1h"
+    routing: warning
+
+  # Data Quality
+  - name: "dq_gate_failure"
+    description: "Bronze or Silver DQ gate score below 90%"
+    severity: critical
+    condition:
+      metric: "dq_score"
+      operator: "<"
+      threshold: 90
+      layer: "any"
+    routing: critical
+
+  - name: "dq_score_degradation"
+    description: "DQ score below 98% at Silver layer"
+    severity: warning
+    condition:
+      metric: "dq_score"
+      operator: "<"
+      threshold: 98
+      layer: "silver"
+    routing: warning
+
+  - name: "data_discrepancy_detected"
+    description: "Row count mismatch >1% between source and consolidation"
+    severity: warning
+    condition:
+      metric: "reconciliation_diff_pct"
+      operator: ">"
+      threshold: 1.0
+    routing: warning
+    runbook: "docs/07-operational-excellence.md#runbook-3-data-discrepancy-detected"
+
+  # Store Health
+  - name: "store_offline"
+    description: "Store has had zero extracted rows for 6+ consecutive cycles"
+    severity: warning
+    condition:
+      metric: "consecutive_empty_cycles"
+      operator: ">="
+      threshold: 6
+    routing: warning
+
+  - name: "store_anomaly"
+    description: "Store movement volume deviates >50% from 30-day mean"
+    severity: warning
+    condition:
+      metric: "movement_volume_deviation_pct"
+      operator: ">"
+      threshold: 50
+    routing: warning
+
+  # Infrastructure
+  - name: "consolidation_db_cpu"
+    description: "Consolidation PostgreSQL CPU >80% for 15 minutes"
+    severity: warning
+    condition:
+      metric: "consolidation_cpu_percent"
+      operator: ">"
+      threshold: 80
+      window: "15m"
+    routing: warning
+
+  - name: "consolidation_db_connections"
+    description: "Consolidation PostgreSQL connections >80% of limit"
+    severity: warning
+    condition:
+      metric: "consolidation_connection_pct"
+      operator: ">"
+      threshold: 80
+    routing: warning
+
+  - name: "mirroring_stopped"
+    description: "Fabric Mirroring replication has stopped"
+    severity: critical
+    condition:
+      metric: "mirroring_status"
+      operator: "=="
+      threshold: "Stopped"
+    routing: critical

@@ -1,0 +1,172 @@
+name: WMS CDC Pipeline - CI Validation
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  validate-configs:
+    name: Validate Configuration Files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate YAML configs
+        run: |
+          pip install pyyaml jsonschema
+          python -c "
+          import yaml, sys, glob
+          errors = []
+          for f in glob.glob('config/*.yaml'):
+              try:
+                  with open(f) as fh:
+                      yaml.safe_load(fh)
+                  print(f'✅ {f}')
+              except Exception as e:
+                  errors.append(f'❌ {f}: {e}')
+                  print(f'❌ {f}: {e}')
+          if errors:
+              sys.exit(1)
+          print('All YAML configs valid')
+          "
+
+      - name: Validate JSON pipeline definitions
+        run: |
+          python -c "
+          import json, sys, glob
+          errors = []
+          for f in glob.glob('pipelines/**/*.json', recursive=True):
+              try:
+                  with open(f) as fh:
+                      json.load(fh)
+                  print(f'✅ {f}')
+              except Exception as e:
+                  errors.append(f'❌ {f}: {e}')
+          if errors:
+              sys.exit(1)
+          print('All JSON pipeline definitions valid')
+          "
+
+  validate-sql:
+    name: Validate SQL Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install sqlfluff
+        run: pip install sqlfluff
+
+      - name: Lint SQL files
+        run: |
+          sqlfluff lint sql/ \
+            --dialect postgres \
+            --exclude-rules LT05,LT09 \
+            || echo "SQL lint warnings found (non-blocking)"
+
+  validate-python:
+    name: Validate Python Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          pip install flake8 mypy black
+
+      - name: Check formatting (black)
+        run: black --check scripts/ || echo "Formatting suggestions found"
+
+      - name: Lint Python
+        run: |
+          flake8 scripts/ \
+            --max-line-length 120 \
+            --ignore E501,W503 \
+            --count
+
+      - name: Type check
+        run: mypy scripts/ --ignore-missing-imports || true
+
+  validate-docs:
+    name: Validate Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check markdown links
+        uses: gaurav-nelson/github-action-markdown-link-check@v1
+        with:
+          folder-path: "docs/"
+          config-file: ".github/markdown-link-check-config.json"
+        continue-on-error: true
+
+      - name: Check documentation completeness
+        run: |
+          required_docs=(
+            "README.md"
+            "docs/01-architecture.md"
+            "docs/02-cdc-implementation.md"
+            "docs/03-fabric-mirroring.md"
+            "docs/04-medallion-pipeline.md"
+            "docs/05-data-quality.md"
+            "docs/06-performance-optimization.md"
+            "docs/07-operational-excellence.md"
+          )
+          
+          missing=()
+          for doc in "${required_docs[@]}"; do
+            if [ ! -f "$doc" ]; then
+              missing+=("$doc")
+              echo "❌ Missing: $doc"
+            else
+              echo "✅ Found: $doc"
+            fi
+          done
+          
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "Missing ${#missing[@]} required documentation files"
+            exit 1
+          fi
+          echo "All required documentation present"
+
+  store-registry-validation:
+    name: Validate Store Registry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate store registry completeness
+        run: |
+          pip install pyyaml
+          python -c "
+          import yaml, sys
+          
+          with open('config/store-registry.yaml') as f:
+              config = yaml.safe_load(f)
+          
+          # Validate total stores
+          total = config['metadata']['total_stores']
+          assert total == 100, f'Expected 100 stores, got {total}'
+          
+          # Validate extraction config
+          ext = config['extraction']
+          assert ext['parallelism'] <= 20, 'Parallelism too high (max 20)'
+          assert ext['overlap_seconds'] >= 10, 'Overlap too small (min 10s)'
+          assert ext['max_rows_per_batch'] <= 200000, 'Batch too large'
+          
+          # Validate CDC tables defined
+          tables = config['cdc_tables']
+          table_names = [t['name'] for t in tables]
+          assert 'inventory_movements' in table_names, 'Missing movements table'
+          assert 'shipments' in table_names, 'Missing shipments table'
+          
+          print('✅ Store registry validation passed')
+          "

@@ -1,0 +1,157 @@
+# CDC Field Mapping Configuration
+# Defines the exact fields captured for movement and shipment CDC tracking
+# Used by: ADF extraction, Consolidation merge, Fabric schema validation
+
+version: "1.0.0"
+last_updated: "2026-02-06"
+
+# Movement CDC fields — tracks all warehouse inventory movements
+movements:
+  source_table: "wms.inventory_movements"
+  consolidation_table: "consolidation.wms_movements_consolidated"
+  bronze_table: "wms_bronze_lakehouse.bronze_movements"
+  silver_table: "wms_silver_lakehouse.silver_movements"
+  gold_table: "wms_gold_lakehouse.fact_movements"
+  
+  fields:
+    - name: movement_id
+      type: BIGINT
+      nullable: false
+      description: "Unique movement identifier (per store)"
+      role: primary_key
+      
+    - name: movement_type
+      type: VARCHAR(20)
+      nullable: false
+      description: "Type of inventory movement"
+      role: tracked_field
+      allowed_values: ["INBOUND", "OUTBOUND", "TRANSFER", "ADJUSTMENT"]
+      
+    - name: sku_code
+      type: VARCHAR(50)
+      nullable: false
+      description: "Stock Keeping Unit identifier"
+      role: tracked_field
+      
+    - name: quantity
+      type: INTEGER
+      nullable: false
+      description: "Movement quantity (positive for all types; sign determined by movement_type)"
+      role: tracked_field
+      validation: "quantity > 0 OR movement_type = 'ADJUSTMENT'"
+      
+    - name: from_location
+      type: VARCHAR(100)
+      nullable: true
+      description: "Source warehouse location code"
+      role: tracked_field
+      default: "UNKNOWN"
+      
+    - name: to_location
+      type: VARCHAR(100)
+      nullable: true
+      description: "Destination warehouse location code"
+      role: tracked_field
+      default: "UNKNOWN"
+      
+    - name: movement_timestamp
+      type: TIMESTAMPTZ
+      nullable: false
+      description: "When the physical movement occurred"
+      role: tracked_field
+      validation: "movement_timestamp <= NOW() AND movement_timestamp >= '2020-01-01'"
+      
+    - name: movement_status
+      type: VARCHAR(20)
+      nullable: false
+      description: "Current status of the movement"
+      role: tracked_field
+      allowed_values: ["PENDING", "IN_TRANSIT", "COMPLETED", "CANCELLED"]
+      
+    - name: operator_id
+      type: VARCHAR(50)
+      nullable: true
+      description: "Warehouse operator who performed the movement"
+      role: tracked_field
+      default: "SYSTEM"
+
+# Shipment CDC fields — tracks all inbound/outbound shipments
+shipments:
+  source_table: "wms.shipments"
+  consolidation_table: "consolidation.wms_shipments_consolidated"
+  bronze_table: "wms_bronze_lakehouse.bronze_shipments"
+  silver_table: "wms_silver_lakehouse.silver_shipments"
+  gold_table: "wms_gold_lakehouse.fact_shipments"
+  
+  fields:
+    - name: shipment_id
+      type: BIGINT
+      nullable: false
+      description: "Unique shipment identifier (per store)"
+      role: primary_key
+      
+    - name: shipment_type
+      type: VARCHAR(20)
+      nullable: false
+      description: "Type of shipment operation"
+      role: tracked_field
+      allowed_values: ["DISPATCH", "RECEIVING", "RETURN"]
+      
+    - name: carrier_code
+      type: VARCHAR(50)
+      nullable: true
+      description: "Logistics carrier identifier"
+      role: tracked_field
+      
+    - name: tracking_number
+      type: VARCHAR(100)
+      nullable: true
+      description: "Carrier tracking number"
+      role: tracked_field
+      
+    - name: shipment_status
+      type: VARCHAR(20)
+      nullable: false
+      description: "Current shipment status"
+      role: tracked_field
+      allowed_values: ["CREATED", "PICKED", "PACKED", "SHIPPED", "DELIVERED", "CANCELLED"]
+      
+    - name: expected_delivery
+      type: TIMESTAMPTZ
+      nullable: true
+      description: "Expected delivery datetime"
+      role: tracked_field
+      
+    - name: actual_delivery
+      type: TIMESTAMPTZ
+      nullable: true
+      description: "Actual delivery datetime (null until delivered)"
+      role: tracked_field
+      
+    - name: line_items
+      type: JSONB
+      nullable: true
+      description: "JSON array of {sku_code, quantity, unit_price}"
+      role: tracked_field
+
+# System CDC metadata columns (added automatically, not source fields)
+system_columns:
+  - name: store_id
+    type: VARCHAR(3)
+    description: "Store identifier (001-100)"
+    added_by: source_trigger
+    
+  - name: created_at
+    type: TIMESTAMPTZ
+    description: "Record creation timestamp"
+    added_by: source_trigger
+    
+  - name: updated_at
+    type: TIMESTAMPTZ
+    description: "Last modification timestamp (CDC watermark)"
+    added_by: source_trigger
+    
+  - name: _cdc_operation
+    type: VARCHAR(1)
+    description: "CDC operation type: I=Insert, U=Update, D=SoftDelete"
+    added_by: source_trigger
